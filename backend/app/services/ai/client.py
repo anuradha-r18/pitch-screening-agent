@@ -34,6 +34,10 @@ class AIUnavailableError(AIError):
     """AI not configured or provider unreachable."""
 
 
+class AIContentError(AIUnavailableError):
+    """The provider answered, but could not handle this particular content (rejected or malformed)."""
+
+
 _semaphore = threading.BoundedSemaphore(max(1, settings.AI_MAX_CONCURRENCY))
 _local = threading.local()
 
@@ -91,6 +95,8 @@ def _with_retries(fn, what: str, attempts: int | None = None):
             time.sleep(delay)
     if last is not None and _status_code(last) == 429:
         raise AIQuotaError("AI quota exceeded — please try again shortly.") from last
+    if last is not None and _status_code(last) == 400 and "api key" not in str(last).lower():
+        raise AIContentError(f"AI rejected the request: {str(last)[:300]}") from last
     raise AIUnavailableError(f"AI request failed: {str(last)[:300]}") from last
 
 
@@ -108,13 +114,14 @@ def _parse_json(raw: str) -> Any:
 
 
 def generate_json(prompt: str, *, system: str | None = None, temperature: float = 0.2, what: str = "generate",
-                  list_key: str | None = None) -> dict:
+                  list_key: str | None = None, attachments: list[tuple[bytes, str]] | None = None) -> dict:
     """Run a prompt and return a parsed JSON object. Retries once more if the JSON is malformed.
 
     Models occasionally return a bare array where an object was requested: with `list_key`
     the array is wrapped as {list_key: [...]}; a single-object array is unwrapped.
+    `attachments` are (bytes, mime type) files sent ahead of the prompt.
     """
-    data = _generate_json_raw(prompt, system=system, temperature=temperature, what=what)
+    data = _generate_json_raw(prompt, system=system, temperature=temperature, what=what, attachments=attachments)
     if isinstance(data, list):
         if list_key:
             return {list_key: data}
@@ -126,7 +133,8 @@ def generate_json(prompt: str, *, system: str | None = None, temperature: float 
     return data
 
 
-def _generate_json_raw(prompt: str, *, system: str | None, temperature: float, what: str) -> Any:
+def _generate_json_raw(prompt: str, *, system: str | None, temperature: float, what: str,
+                       attachments: list[tuple[bytes, str]] | None = None) -> Any:
     from google.genai import types
 
     client = _get_client()
@@ -138,11 +146,15 @@ def _generate_json_raw(prompt: str, *, system: str | None, temperature: float, w
         seed=7 if temperature <= 0.2 else None,
     )
 
+    contents: Any = prompt
+    if attachments:
+        contents = [types.Part.from_bytes(data=blob, mime_type=mime) for blob, mime in attachments] + [prompt]
+
     models = [settings.GEMINI_MODEL] + [m.strip() for m in settings.GEMINI_FALLBACK_MODELS.split(",") if m.strip() and m.strip() != settings.GEMINI_MODEL]
     last_error: AIError | None = None
     for i, model in enumerate(models):
         def call(model=model):
-            resp = client.models.generate_content(model=model, contents=prompt, config=config)
+            resp = client.models.generate_content(model=model, contents=contents, config=config)
             return resp.text
 
         try:
@@ -154,7 +166,7 @@ def _generate_json_raw(prompt: str, *, system: str | None, temperature: float, w
                     return parsed
                 except (json.JSONDecodeError, TypeError):
                     log.warning("AI %s returned invalid JSON (attempt %d)", what, attempt + 1)
-            raise AIUnavailableError(f"AI returned malformed output for {what}")
+            raise AIContentError(f"AI returned malformed output for {what}")
         except (AIQuotaError, AIUnavailableError) as exc:
             last_error = exc
             if i < len(models) - 1:

@@ -12,7 +12,26 @@ const PIPELINE = [
   ["evaluating", "Research & scoring"], ["done", "Report ready"],
 ];
 
-function Progress({ status }) {
+const isReading = (p) => p.status === "submitted" && p.documents.some((d) => d.reading?.status === "pending");
+
+function ReadingNotice({ documents }) {
+  const list = (r, nums) => `${r.unit}${nums.length > 1 ? "s" : ""} ${nums.join(", ")}`;
+  const notes = documents.filter((d) => d.reading && (d.reading.missed.length || d.reading.skipped.length));
+  if (!notes.length) return null;
+  return (
+    <Alert type="warning" className="mb-4" title="Some of your document wasn't read">
+      {notes.map(({ id, filename, reading: r }) => (
+        <div key={id}>
+          {filename}:{r.missed.length > 0 && ` we couldn't read ${list(r, r.missed)}.`}
+          {r.skipped.length > 0 && ` Pictures on ${list(r, r.skipped)} were over our reading limit.`}
+        </div>
+      ))}
+      <div className="mt-1">Cover anything important from there in your interview answers.</div>
+    </Alert>
+  );
+}
+
+function Progress({ status, reading }) {
   const idx = status === "qualified" || status === "needs_improvement" ? 5 : PIPELINE.findIndex(([s]) => s === status);
   return (
     <ol className="grid grid-cols-3 gap-y-3 sm:grid-cols-6">
@@ -22,7 +41,7 @@ function Progress({ status }) {
             i < idx ? "bg-brand-600 text-white" : i === idx ? "bg-brand-50 text-brand-700 ring-2 ring-brand-300" : "bg-cream-100 text-zinc-400")}>
             {i < idx ? <Check className="h-3.5 w-3.5" /> : i === idx && key !== "interview" && key !== "done" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : i + 1}
           </div>
-          <span className={cx("text-xs", i === idx ? "font-medium text-ink" : "text-zinc-500")}>{label}</span>
+          <span className={cx("text-xs", i === idx ? "font-medium text-ink" : "text-zinc-500")}>{reading && key === "submitted" ? "Reading slides" : label}</span>
         </li>
       ))}
     </ol>
@@ -36,11 +55,13 @@ function Processing({ p }) {
     analyzing: "Reading your entire pitch and analysing all 13 investor criteria, then preparing interview questions.",
     evaluating: "Fact-checking your claims on the web, researching competitors and scoring against our rubric. This usually takes 1–3 minutes.",
   };
+  const reading = isReading(p);
   return (
     <Card className="p-8 text-center">
       <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-brand-50"><Sparkles className="h-5 w-5 animate-pulse text-brand-600" /></div>
-      <h3 className="mt-4 text-lg font-semibold">{msgs[p.status]?.split(".")[0] || "Processing"}…</h3>
+      <h3 className="mt-4 text-lg font-semibold">{reading ? "Reading your slides" : msgs[p.status]?.split(".")[0] || "Processing"}…</h3>
       <p className="mx-auto mt-2 max-w-md text-sm text-zinc-600">{p.status_detail || msgs[p.status]}</p>
+      {reading && <p className="mx-auto mt-1 max-w-md text-sm text-zinc-500">Your deck contains pictures of text, so our AI is reading it page by page. This usually takes under a minute.</p>}
       <p className="mt-4 text-xs text-zinc-400">You can leave this page — we'll email you when your report is ready.</p>
     </Card>
   );
@@ -141,8 +162,9 @@ export default function PitchDetail() {
       {p.newer_version && <Alert type="info" className="mb-4">A newer version exists. <Link className="font-medium underline" to={`/founder/pitches/${p.newer_version.id}`}>Open version {p.newer_version.version}</Link></Alert>}
       {notice && <Alert type="success" className="mb-4">{notice}</Alert>}
 
-      {!["invalid", "failed", "superseded"].includes(p.status) && <Card className="mb-6 px-5 py-5"><Progress status={p.status} /></Card>}
+      {!["invalid", "failed", "superseded"].includes(p.status) && <Card className="mb-6 px-5 py-5"><Progress status={p.status} reading={isReading(p)} /></Card>}
 
+      {["interview", "evaluating", "needs_improvement", "qualified"].includes(p.status) && <ReadingNotice documents={p.documents} />}
       {["submitted", "validating", "analyzing", "evaluating"].includes(p.status) && <Processing p={p} />}
 
       {p.status === "invalid" && (
@@ -151,8 +173,8 @@ export default function PitchDetail() {
         </Alert>
       )}
       {p.status === "failed" && (
-        <Alert type="error" title="Processing didn't finish">
-          <div className="flex flex-wrap items-center justify-between gap-3"><span>{p.error_message}</span><Button size="sm" variant="secondary" icon={RefreshCw} onClick={retry} loading={busy}>Retry processing</Button></div>
+        <Alert type="error" title={p.can_retry ? "Processing didn't finish" : "We couldn't read your document"}>
+          <div className="flex flex-wrap items-center justify-between gap-3"><span>{p.error_message}</span>{p.can_retry && <Button size="sm" variant="secondary" icon={RefreshCw} onClick={retry} loading={busy}>Retry processing</Button>}</div>
         </Alert>
       )}
 

@@ -189,6 +189,10 @@ class UploadedDocument(Base):
     sha256: Mapped[str] = mapped_column(String(64))
     storage_path: Mapped[str] = mapped_column(String(500))
     extracted_chars: Mapped[int] = mapped_column(Integer, default=0)
+    extracted_text: Mapped[Optional[str]] = mapped_column(Text)
+    # AI reading of picture-only pages; NULL when the text layer was enough. See services/slide_reader.py.
+    # {"status": "pending|done|partial|failed", "label": "Page", "keys": [..], "text": {key: str}, "missed": [..], "skipped": [..]}
+    ocr: Mapped[Optional[dict]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
     pitch: Mapped[PitchSubmission] = relationship(back_populates="documents")

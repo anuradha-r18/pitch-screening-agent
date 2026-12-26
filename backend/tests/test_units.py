@@ -124,3 +124,206 @@ def test_hosted_database_urls_and_origins_are_normalized():
         assert Settings(DATABASE_URL=url).DATABASE_URL == "postgresql+psycopg2://u:p@h/db?sslmode=require"
     s = Settings(CORS_ORIGINS="https://a.vercel.app/, https://b.app", FRONTEND_URL="https://a.vercel.app/")
     assert s.cors_origins == ["https://a.vercel.app", "https://b.app"] and s.FRONTEND_URL == "https://a.vercel.app"
+
+
+# ------------------------------------------------------------------ picture-only decks
+def _png(w=1200, h=700, color=(40, 90, 200), fmt="PNG"):
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), color).save(buf, fmt)
+    return buf.getvalue()
+
+
+def _pdf(*pages):
+    """Pages: "image" (full-page picture), "" (blank) or text."""
+    import io
+
+    from PIL import Image
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    out = PdfWriter()
+    for i, page in enumerate(pages):
+        if page == "image":
+            buf = io.BytesIO()
+            Image.new("RGB", (1200, 700), (i * 10, 90, 200)).save(buf, "PDF")
+            out.add_page(PdfReader(buf).pages[0])
+            continue
+        p = out.add_blank_page(800, 450)
+        if page:
+            stream = DecodedStreamObject()
+            stream.set_data(f"BT /F1 12 Tf 20 400 Td ({page}) Tj ET".encode())
+            font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                                     NameObject("/BaseFont"): NameObject("/Helvetica")})
+            p[NameObject("/Contents")] = out._add_object(stream)
+            p[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+    buf = io.BytesIO()
+    out.write(buf)
+    return buf.getvalue()
+
+
+LONG = "We sell refillable water bottles to hotels across India and charge a monthly fee per room, with 40 percent margins today."
+
+
+def _record(tmp_path, data, name="deck.pdf", written=None):
+    from app.services.extraction import build_text, parse_document
+    from app.services.slide_reader import plan_reading
+
+    path = tmp_path / name
+    path.write_bytes(data)
+    parsed = parse_document(name, data)
+    doc = SimpleNamespace(id=1, original_filename=name, storage_path=str(path), extracted_text=build_text(parsed),
+                          extracted_chars=0, ocr=plan_reading(parsed))
+    pitch = SimpleNamespace(documents=[doc], pitch_text=written, extracted_text=None, status_detail=None)
+    return pitch, doc
+
+
+DB = SimpleNamespace(commit=lambda: None)
+
+
+def _fake_reader(monkeypatch, fn):
+    """Replace Gemini; `fn(call_number, page_count)` returns {position: text} or raises."""
+    from app.services import slide_reader
+
+    calls = []
+
+    def fake(attachments, count):
+        calls.append(count)
+        return fn(len(calls), count)
+
+    monkeypatch.setattr(slide_reader, "_read_batch", fake)
+    monkeypatch.setattr(slide_reader, "PARALLEL_BATCHES", 1)
+    return calls
+
+
+def test_only_picture_pages_are_sent_to_ai():
+    from app.services.extraction import parse_document
+
+    assert parse_document("d.pdf", _pdf(LONG, "image", "", "Thank you", "image")).targets == {2: 2, 5: 5}
+    assert parse_document("d.pdf", _pdf(LONG)).targets == {}
+
+
+def test_blank_pdf_is_rejected_at_upload():
+    from app.api.routes.pitches import _inspect
+
+    with pytest.raises(ExtractionError):
+        _inspect("blank.pdf", _pdf("", ""))
+    text, reading = _inspect("canva.pdf", _pdf("image", "image"))
+    assert text == "" and reading["status"] == "pending" and reading["keys"] == [1, 2]
+    assert _inspect("text.pdf", _pdf(LONG))[1] is None
+
+
+def test_mixed_deck_is_merged_in_page_order(tmp_path, monkeypatch):
+    from app.services.slide_reader import read_pending_documents
+
+    _fake_reader(monkeypatch, lambda n, count: {1: "MARKET SIZE\n70% of hotels", 2: "TEAM"})
+    pitch, doc = _record(tmp_path, _pdf("image", LONG, "image"))
+    read_pending_documents(DB, pitch)
+    t = pitch.extracted_text
+    assert t.index("MARKET SIZE") < t.index("refillable") < t.index("TEAM") and "[Page 3]\nTEAM" in t
+    assert doc.ocr["status"] == "done" and doc.extracted_chars == len(doc.extracted_text)
+
+
+def test_missed_and_skipped_pages_are_reported(tmp_path, monkeypatch):
+    from app.core.config import settings
+    from app.services.slide_reader import read_pending_documents, reading_summary
+
+    monkeypatch.setattr(settings, "OCR_MAX_PAGES", 3)
+    calls = _fake_reader(monkeypatch, lambda n, count: {1: LONG, 3: "Pricing"} if n == 1 else {})
+    pitch, doc = _record(tmp_path, _pdf(*["image"] * 5))
+    read_pending_documents(DB, pitch)
+    assert calls == [3, 1]  # the page left out of the batch is tried once more alone
+    s = reading_summary(doc.ocr)
+    assert (s["status"], s["missed"], s["skipped"], s["read"], s["total"]) == ("partial", [2], [4, 5], 2, 3)
+
+
+def test_quota_error_keeps_progress_for_the_retry(tmp_path, monkeypatch):
+    from app.core.config import settings
+    from app.services.ai.client import AIQuotaError
+    from app.services.slide_reader import read_pending_documents
+
+    monkeypatch.setattr(settings, "OCR_BATCH_PAGES", 2)
+
+    def quota_on_second(n, count):
+        if n == 2:
+            raise AIQuotaError("quota")
+        return {i: f"{LONG} {n}" for i in range(1, count + 1)}
+
+    calls = _fake_reader(monkeypatch, quota_on_second)
+    pitch, doc = _record(tmp_path, _pdf(*["image"] * 4))
+    with pytest.raises(AIQuotaError):
+        read_pending_documents(DB, pitch)
+    assert doc.ocr["status"] == "pending" and sorted(doc.ocr["text"]) == ["1", "2"]
+    read_pending_documents(DB, pitch)
+    assert calls == [2, 2, 2] and doc.ocr["status"] == "done"
+
+
+def test_unreadable_or_lost_documents_ask_for_a_new_file(tmp_path, monkeypatch):
+    from app.services.slide_reader import UnreadableDocumentError, read_pending_documents
+
+    _fake_reader(monkeypatch, lambda n, count: {i: "" for i in range(1, count + 1)})
+    pitch, doc = _record(tmp_path, _pdf("image"))
+    with pytest.raises(UnreadableDocumentError):
+        read_pending_documents(DB, pitch)
+    assert doc.ocr["status"] == "failed"
+    pitch, _ = _record(tmp_path, _pdf("image"), written=LONG)
+    read_pending_documents(DB, pitch)  # a written pitch is enough to continue
+    pitch, doc = _record(tmp_path, _pdf("image"))
+    (tmp_path / "deck.pdf").unlink()
+    with pytest.raises(UnreadableDocumentError, match="upload your pitch deck again"):
+        read_pending_documents(DB, pitch)
+
+
+def test_images_in_powerpoint_and_word_are_found():
+    import io
+
+    import docx
+    from pptx import Presentation
+
+    from app.services.extraction import build_text, parse_document
+
+    prs = Presentation()
+    logo = _png(400, 200, (1, 2, 3))
+    for color in ((9, 9, 9), (200, 0, 0)):
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        slide.shapes.add_picture(io.BytesIO(_png(color=color)), 0, 0)
+        slide.shapes.add_picture(io.BytesIO(logo), 0, 0)
+        slide.shapes.add_picture(io.BytesIO(_png(32, 32)), 0, 0)
+    buf = io.BytesIO()
+    prs.save(buf)
+    p = parse_document("d.pptx", buf.getvalue())
+    assert p.targets == {1: 1, 2: 1, 3: 2}  # repeated logo once, icon ignored
+    assert build_text(p, {1: "Hello", 3: "World"}) == "[Slide 1]\nHello\n\n[Slide 2]\nWorld"
+
+    d = docx.Document()
+    d.add_paragraph(LONG)
+    d.add_picture(io.BytesIO(_png(fmt="BMP")))
+    buf = io.BytesIO()
+    d.save(buf)
+    p = parse_document("d.docx", buf.getvalue())
+    assert p.targets == {1: 1} and p.build([1])[0][1] == "image/png"
+    assert build_text(p, {1: "Chart"}) == f"{LONG}\n\n[Image 1]\nChart"
+
+
+def test_merge_does_not_repeat_or_drop_lines():
+    from app.services.extraction import merge_section
+
+    merged = merge_section(LONG + "\nRevenue 1700 lakhs", LONG + "\n70%\nBottle price Rs.55")
+    assert merged.count("refillable") == 1 and "70%" in merged and "Bottle price Rs.55" in merged
+
+
+def test_slide_reader_maps_ai_reply_to_pages(monkeypatch):
+    from app.services import slide_reader
+
+    seen = {}
+
+    def fake(prompt, **kw):
+        seen.update(kw)
+        return {"pages": [{"page": "2", "text": "B"}, {"page": 1, "text": None}, {"page": 9, "text": "x"}, "junk"]}
+
+    monkeypatch.setattr(slide_reader, "generate_json", fake)
+    assert slide_reader._read_batch([(b"%PDF", "application/pdf")], 3) == {2: "B", 1: ""}
+    assert seen["attachments"][0][1] == "application/pdf"

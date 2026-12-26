@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     # --- Uploads ---
     UPLOAD_DIR: str = str(BACKEND_DIR / "uploads")
     MAX_UPLOAD_MB: int = 15
+    # Slides without a text layer (Canva exports, scans, screenshots) are read by Gemini in the worker.
+    OCR_MAX_PAGES: int = 40   # per document; protects the AI quota
+    OCR_BATCH_PAGES: int = 7  # pages per AI request
 
     # --- Worker ---
     EMBEDDED_WORKER: bool = True  # run job worker + scheduler inside the API process

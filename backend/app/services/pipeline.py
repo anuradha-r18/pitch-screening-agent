@@ -1,6 +1,6 @@
 """Pitch processing pipeline, executed by background workers.
 
-  submission ──process_submission──► validate ─► analyze ─► embed + similarity ─► questions ─► INTERVIEW
+  submission ──process_submission──► read picture slides ─► validate ─► analyze ─► embed + similarity ─► questions ─► INTERVIEW
   interview done ──evaluate_submission──► research ─► RAG calibration ─► scoring ─► QUALIFIED / NEEDS_IMPROVEMENT
   qualified ──match_investors──► forward to matched investors (24h timers start)
   scheduler ──check_response_timeouts──► NO_RESPONSE + founder email (exactly once)
@@ -34,9 +34,13 @@ from app.services.email.sender import OutgoingEmail, send_email
 from app.services.matching import create_match, find_matches
 from app.services.platform import audit, get_setting
 from app.services.scoring import score_pitch
+from app.services.slide_reader import UnreadableDocumentError, read_pending_documents
 from app.worker.queue import enqueue, handler
 
 log = logging.getLogger(__name__)
+
+
+UNREADABLE_DOCUMENT = "unreadable_document"  # status_detail of a failure that a retry cannot fix
 
 
 def _startup_dict(p: PitchSubmission) -> dict:
@@ -73,6 +77,13 @@ def process_submission(payload: dict) -> None:
         if pitch is None or pitch.status not in (PitchStatus.SUBMITTED, PitchStatus.VALIDATING, PitchStatus.ANALYZING, PitchStatus.FAILED):
             return
         startup = _startup_dict(pitch)
+        try:
+            read_pending_documents(db, pitch)
+        except UnreadableDocumentError as exc:
+            pitch.error_message = str(exc)
+            _set_status(db, pitch, PitchStatus.FAILED, UNREADABLE_DOCUMENT)
+            audit(db, "pitch.unreadable", entity_type="pitch", entity_id=pitch.id)
+            return
         text = pitch.full_text
 
         if not pitch.validation or not pitch.validation.get("is_valid"):

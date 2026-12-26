@@ -53,6 +53,7 @@ export function FileDrop({ files, setFiles, accepted, setError }) {
         <div className="rounded-full bg-brand-50 p-3 text-brand-600"><UploadCloud className="h-5 w-5" /></div>
         <p className="mt-3 text-sm font-medium text-zinc-800">Drop your pitch deck or business plan here</p>
         <p className="mt-1 text-xs text-zinc-500">PDF, PPTX, DOCX or TXT · up to {MAX_MB} MB · max 3 files</p>
+        <p className="mt-1 text-xs text-zinc-500">Canva exports and scanned decks work too. Our AI reads text inside images.</p>
         <input ref={ref} type="file" multiple accept={accepted.join(",")} className="hidden" onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
       </div>
       {files.length > 0 && (
@@ -97,6 +98,9 @@ export default function NewPitch() {
     }
   }, [resubmitId]);
 
+  const prevDocs = (prev?.documents || []).filter((d) => d.extracted_chars > 0);
+  const hasPrevText = prevDocs.length > 0;
+
   if (!meta) return error ? <Alert type="error">{error}</Alert> : <PageLoader />;
 
   const next = async () => {
@@ -108,7 +112,7 @@ export default function NewPitch() {
       }
     }
     if (step === 1) {
-      const enough = f.pitch_text.trim().length >= 80 || files.length > 0 || (prev && prev.documents?.length);
+      const enough = f.pitch_text.trim().length >= 80 || files.length > 0 || hasPrevText;
       if (!enough) return setError("Write at least a short pitch (80+ characters) or upload a pitch document.");
     }
     setStep(step + 1);
@@ -175,8 +179,8 @@ export default function NewPitch() {
         <Card className="p-6 space-y-5">
           <div className="flex items-center gap-2 text-sm font-semibold"><FileUp className="h-4 w-4 text-zinc-400" /> Pitch materials</div>
           <FileDrop files={files} setFiles={setFiles} accepted={meta.accepted_files} setError={setError} />
-          {prev?.documents?.length > 0 && files.length === 0 && (
-            <Alert type="info">No new files attached — your previous documents ({prev.documents.map((d) => d.filename).join(", ")}) will be reused.</Alert>
+          {hasPrevText && files.length === 0 && (
+            <Alert type="info">No new files attached — your previous documents ({prevDocs.map((d) => d.filename).join(", ")}) will be reused.</Alert>
           )}
           <Field label="Written pitch" optional hint="Describe the problem, solution, market, business model, traction, team and what you're raising. You can combine this with uploaded files.">
             <textarea className="input min-h-[220px] leading-relaxed" value={f.pitch_text} onChange={set("pitch_text")}
@@ -191,7 +195,7 @@ export default function NewPitch() {
         <Card className="p-6 space-y-5">
           <div className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
             {[["Startup", f.startup_name], ["Industry", f.industry], ["Stage", f.stage], ["Website", f.website || "—"], ["Funding ask", f.funding_ask || "—"],
-              ["Documents", files.length ? files.map((x) => x.name).join(", ") : prev?.documents?.length ? "Previous documents" : "None"],
+              ["Documents", files.length ? files.map((x) => x.name).join(", ") : hasPrevText ? "Previous documents" : "None"],
               ["Written pitch", f.pitch_text ? `${f.pitch_text.length.toLocaleString()} characters` : "—"]].map(([k, v]) => (
               <div key={k}><div className="text-zinc-500">{k}</div><div className="font-medium text-ink break-words">{v}</div></div>
             ))}

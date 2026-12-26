@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session, selectinload
 
@@ -21,8 +22,10 @@ from app.api.serializers import (
 from app.core.ratelimit import limiter
 from app.db.session import get_db
 from app.models import InvestorPitchMatch, MatchStatus, PitchStatus, PitchSubmission, Role, Startup, UploadedDocument, User
-from app.services.extraction import ExtractionError, extract_text, store_file, validate_upload
+from app.services.extraction import ExtractionError, build_text, parse_document, require_text, store_file, validate_upload
+from app.services.pipeline import UNREADABLE_DOCUMENT
 from app.services.platform import audit
+from app.services.slide_reader import combine_documents, plan_reading, reading_summary
 from app.worker.queue import enqueue
 
 router = APIRouter(prefix="/api", tags=["pitches"])
@@ -47,26 +50,34 @@ def my_startups(user: User = Depends(founder_only), db: Session = Depends(get_db
     return [startup_out(s) for s in db.query(Startup).filter(Startup.founder_id == user.id).order_by(Startup.created_at.desc())]
 
 
-async def _read_documents(files: list[UploadFile]) -> list[tuple[UploadFile, bytes, str]]:
+def _inspect(filename: str, data: bytes) -> tuple[str, Optional[dict]]:
+    """Text layer, plus the plan for pages the worker must read with AI (None if there are none)."""
+    validate_upload(filename, data)
+    parsed = parse_document(filename, data)
+    text, reading = build_text(parsed), plan_reading(parsed)
+    return (text if reading else require_text(text)), reading
+
+
+async def _read_documents(files: list[UploadFile]) -> list[tuple[UploadFile, bytes, str, Optional[dict]]]:
     out = []
     for f in files:
         if not f or not f.filename:
             continue
         data = await f.read()
         try:
-            validate_upload(f.filename, data)
-            text = extract_text(f.filename, data)
+            text, reading = await run_in_threadpool(_inspect, f.filename, data)
         except ExtractionError as exc:
             raise HTTPException(422, f"{f.filename}: {exc}")
-        out.append((f, data, text))
+        out.append((f, data, text, reading))
     return out
 
 
 def _create_submission(db: Session, *, user: User, startup: Startup, pitch_text: str, funding_ask: Optional[str],
-                       consent: bool, docs, previous: PitchSubmission | None) -> PitchSubmission:
-    extracted = "\n\n".join(f"=== {f.filename} ===\n{text}" for f, _, text in docs) if docs else None
+                       consent: bool, docs, previous: PitchSubmission | None,
+                       reuse_text: Optional[str] = None) -> PitchSubmission:
+    extracted = combine_documents([(f.filename, text) for f, _, text, _ in docs]) if docs else reuse_text
     combined_len = len((pitch_text or "").strip()) + len(extracted or "")
-    if combined_len < 80:
+    if combined_len < 80 and not any(reading for *_, reading in docs):
         raise HTTPException(422, "Please write a pitch description or upload a pitch document (deck, business plan).")
     pitch = PitchSubmission(
         startup_id=startup.id, founder_id=user.id, version=(previous.version + 1) if previous else 1,
@@ -76,10 +87,11 @@ def _create_submission(db: Session, *, user: User, startup: Startup, pitch_text:
     )
     db.add(pitch)
     db.flush()
-    for f, data, text in docs:
+    for f, data, text, reading in docs:
         stored = store_file(f.filename, data)
         db.add(UploadedDocument(pitch_id=pitch.id, original_filename=f.filename[:300], content_type=f.content_type,
-                                size_bytes=stored.size, sha256=stored.sha256, storage_path=stored.path, extracted_chars=len(text)))
+                                size_bytes=stored.size, sha256=stored.sha256, storage_path=stored.path, extracted_chars=len(text),
+                                extracted_text=text, ocr=reading))
     if previous:
         previous.status = PitchStatus.SUPERSEDED if previous.status in (PitchStatus.NEEDS_IMPROVEMENT, PitchStatus.INVALID, PitchStatus.FAILED) else previous.status
     enqueue(db, "process_submission", {"pitch_id": pitch.id, "stage": "processing"}, max_attempts=5)
@@ -155,15 +167,10 @@ async def resubmit_pitch(
         previous.startup.stage = stage
     docs = await _read_documents(files)
     if not docs and not pitch_text.strip():
-        # Reuse the previous documents' text when the founder only edits the written pitch.
         pitch_text = previous.pitch_text or ""
-        docs_text = previous.extracted_text
-    else:
-        docs_text = None
     pitch = _create_submission(db, user=user, startup=previous.startup, pitch_text=pitch_text, funding_ask=funding_ask or previous.funding_ask,
-                               consent=consent_to_learning, docs=docs, previous=previous)
-    if docs_text and not docs:
-        pitch.extracted_text = docs_text
+                               consent=consent_to_learning, docs=docs, previous=previous,
+                               reuse_text=previous.extracted_text)  # kept when no new file is attached
     audit(db, "pitch.resubmitted", actor_id=user.id, entity_type="pitch", entity_id=pitch.id, ip=ip_of(request),
           details={"previous": previous.id})
     db.commit()
@@ -195,12 +202,14 @@ def pitch_detail(pitch_id: int, user: User = Depends(founder_only), db: Session 
         "consent_to_learning": p.consent_to_learning,
         "validation": p.validation,
         "analysis": analysis_out(p.analysis),
-        "documents": [{"id": d.id, "filename": d.original_filename, "size_bytes": d.size_bytes, "extracted_chars": d.extracted_chars} for d in p.documents],
+        "documents": [{"id": d.id, "filename": d.original_filename, "size_bytes": d.size_bytes, "extracted_chars": d.extracted_chars,
+                       "reading": reading_summary(d.ocr)} for d in p.documents],
         "questions": [question_out(q) for q in p.questions],
         "report": report_out(p.report),
         "findings": [finding_out(f) for f in p.findings],
         "similarity": similarity_for_founder(p.similar_matches),
         "investor_matches": [match_for_founder(m) for m in p.investor_matches],
+        "can_retry": p.status == PitchStatus.FAILED and p.status_detail != UNREADABLE_DOCUMENT,
         "can_rematch": p.status == PitchStatus.QUALIFIED and not any(m.status in MatchStatus.AWAITING for m in p.investor_matches),
         "newer_version": {"id": newer[0], "version": newer[1]} if newer else None,
         "versions": [{"id": v.id, "version": v.version, "status": v.status, "final_score": v.final_score, "created_at": v.created_at.isoformat()} for v in versions],
@@ -212,6 +221,8 @@ def retry_processing(pitch_id: int, request: Request, user: User = Depends(found
     p = get_owned_pitch(pitch_id, db, user)
     if p.status != PitchStatus.FAILED:
         raise HTTPException(409, "Only failed pitches can be retried.")
+    if p.status_detail == UNREADABLE_DOCUMENT:
+        raise HTTPException(409, "This document can't be read. Please resubmit with a new file or paste your pitch as text.")
     stage = "evaluate" if (p.status_detail or "").endswith("evaluate") or p.interview_completed_at else "processing"
     if stage == "evaluate":
         p.status = PitchStatus.EVALUATING
