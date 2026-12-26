@@ -1,0 +1,48 @@
+# Production-style stack: Postgres+pgvector, API (4 gunicorn workers), background worker(s), frontend.
+#   docker compose up --build            (set secrets in backend/.env first)
+#   docker compose up --scale worker=3   (more AI throughput)
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: pitch
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pitch_dev_pw}
+      POSTGRES_DB: pitchscreen
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pitch -d pitchscreen"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: ./backend
+    env_file: [./.env, ./backend/.env]
+    environment:
+      DATABASE_URL: postgresql+psycopg2://pitch:${POSTGRES_PASSWORD:-pitch_dev_pw}@db:5432/pitchscreen
+      EMBEDDED_WORKER: "false"
+      UPLOAD_DIR: /app/uploads
+    volumes: [uploads:/app/uploads]
+    ports: ["8000:8000"]
+    depends_on: { db: { condition: service_healthy } }
+
+  worker:
+    build: ./backend
+    command: ["python", "-m", "app.worker"]
+    env_file: [./.env, ./backend/.env]
+    environment:
+      DATABASE_URL: postgresql+psycopg2://pitch:${POSTGRES_PASSWORD:-pitch_dev_pw}@db:5432/pitchscreen
+      UPLOAD_DIR: /app/uploads
+      WORKER_THREADS: "4"
+    volumes: [uploads:/app/uploads]
+    depends_on: [api]
+
+  frontend:
+    build:
+      context: ./pitch-frontend
+      args: { REACT_APP_API_URL: "${PUBLIC_API_URL:-http://localhost:8000}" }
+    ports: ["3000:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  uploads:

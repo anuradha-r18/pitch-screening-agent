@@ -1,0 +1,17 @@
+venv/
+__pycache__/
+*.pyc
+.env
+backend/.env
+backend/uploads/
+pitch-frontend/node_modules/
+pitch-frontend/build/
+pitch-frontend/.env
+legacy_prototype/node_modules/
+.DS_Store
+.env.*
+!.env.example
+.pytest_cache/
+.claude/
+legacy_prototype/chroma_db/
+test_pitch.pdf

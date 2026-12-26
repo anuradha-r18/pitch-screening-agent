@@ -1,0 +1,24 @@
+# Render Blueprint: backend API with the job worker embedded (one free instance).
+# Values marked sync: false are asked for in the Render dashboard and never stored in git.
+services:
+  - type: web
+    name: pitchscreen-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /health
+    envVars:
+      - { key: ENVIRONMENT, value: production }
+      - { key: SECRET_KEY, generateValue: true }
+      - { key: DATABASE_URL, sync: false }
+      - { key: GOOGLE_API_KEY, sync: false }
+      - { key: TAVILY_API_KEY, sync: false }
+      - { key: FRONTEND_URL, sync: false }
+      - { key: CORS_ORIGINS, sync: false }
+      - { key: EMAIL_PROVIDER, value: console } # change to resend once a sending domain is verified
+      - { key: EMBEDDED_WORKER, value: "true" }
+      - { key: WEB_CONCURRENCY, value: "1" }
+      - { key: DB_POOL_SIZE, value: "3" }
+      - { key: DB_MAX_OVERFLOW, value: "5" }

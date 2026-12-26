@@ -1,0 +1,66 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; scroll-behavior: smooth; }
+  body { @apply bg-cream text-ink font-sans; }
+  h1, h2, h3 { @apply font-display; letter-spacing: -0.02em; }
+  ::selection { @apply bg-lime text-ink; }
+  :focus-visible { @apply outline-none ring-2 ring-brand-500/60 ring-offset-2; }
+}
+
+@layer components {
+  .input {
+    @apply w-full rounded-xl border border-cream-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400
+           shadow-sm outline-none transition hover:border-zinc-300 focus:border-brand-500 focus:ring-4 focus:ring-brand-500/15 disabled:bg-cream-100;
+  }
+  .label { @apply mb-1.5 block text-[13px] font-medium text-zinc-700; }
+  .card { @apply rounded-[20px] border border-cream-200 bg-white shadow-card; }
+  .card-hover { @apply transition duration-300 hover:-translate-y-1 hover:border-ink hover:shadow-hard; }
+  .eyebrow { @apply text-[11px] font-semibold uppercase tracking-[0.08em] text-zinc-500; }
+  .prose-tight p { @apply leading-relaxed; }
+  /* Marker highlight behind a word (hand-drawn feel) */
+  .marker { @apply relative isolate inline-block whitespace-nowrap; }
+  .marker::before { content: ""; @apply absolute -inset-x-1.5 bottom-[.08em] top-[.38em] -z-10 -rotate-1 rounded-md bg-lime; }
+  .marker-butter::before { @apply bg-butter; }
+  .marker-peach::before { @apply bg-peach; }
+}
+
+.bg-grid {
+  background-image: linear-gradient(to right, rgba(23,23,26,.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(23,23,26,.05) 1px, transparent 1px);
+  background-size: 44px 44px;
+}
+.bg-grid-dark {
+  background-image: linear-gradient(to right, rgba(255,255,255,.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255,255,255,.05) 1px, transparent 1px);
+  background-size: 56px 56px;
+}
+.bg-dots { background-image: radial-gradient(rgba(24,24,27,.12) 1px, transparent 1px); background-size: 18px 18px; }
+
+/* Scroll-reveal: elements start hidden and animate in when they enter the viewport. */
+.reveal { opacity: 0; transform: translateY(18px); transition: opacity .7s cubic-bezier(.2,.8,.2,1), transform .7s cubic-bezier(.2,.8,.2,1); }
+.reveal.is-visible { opacity: 1; transform: none; }
+
+/* Gradient border that follows the card on hover */
+.spotlight { position: relative; isolation: isolate; }
+.spotlight::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: -1; opacity: 0; transition: opacity .3s;
+  background: radial-gradient(400px circle at var(--mx, 50%) var(--my, 50%), rgba(58,99,255,.08), transparent 40%);
+}
+.spotlight:hover::before { opacity: 1; }
+
+/* Range slider */
+input[type="range"].range { -webkit-appearance: none; appearance: none; height: 6px; border-radius: 999px; background: linear-gradient(to right, #2449E8 var(--p,50%), #EAE3D6 var(--p,50%)); cursor: pointer; }
+input[type="range"].range::-webkit-slider-thumb { -webkit-appearance: none; height: 18px; width: 18px; border-radius: 999px; background: #fff; border: 2px solid #17171A; box-shadow: 2px 2px 0 #17171A; transition: transform .15s; }
+input[type="range"].range::-webkit-slider-thumb:hover { transform: scale(1.15); }
+input[type="range"].range::-moz-range-thumb { height: 16px; width: 16px; border-radius: 999px; background: #fff; border: 2px solid #17171A; }
+
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { scrollbar-width: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  .reveal { opacity: 1; transform: none; }
+}
